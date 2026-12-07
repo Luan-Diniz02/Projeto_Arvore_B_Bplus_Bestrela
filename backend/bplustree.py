@@ -1,229 +1,252 @@
-"""
-Implementação de Árvore B+.
-"""
+"""Implementação de Árvore B+ (convenção de ordem m de Knuth, m >= 3)."""
+
+from __future__ import annotations
+
+from bisect import bisect_left, bisect_right
+from typing import List, Optional
+
+
+def _validate_order(order: int) -> int:
+    """Valida se a ordem informada é um inteiro >= 3 (rejeitando bool)."""
+    if isinstance(order, bool) or not isinstance(order, int) or order < 3:
+        raise ValueError("A ordem da árvore deve ser um inteiro maior ou igual a 3.")
+    return order
 
 
 class BPlusTreeNode:
     """Nó da Árvore B+."""
 
     def __init__(self, leaf: bool = False):
-        self.keys = []
-        self.children = []
-        self.leaf = leaf
-        self.next = None
-        self.parent = None
-
-    def split(self, parent: "BPlusTreeNode | None"):
-        """Divide o nó quando está cheio."""
-        mid_point = len(self.keys) // 2
-        new_node = BPlusTreeNode(leaf=self.leaf)
-        new_node.parent = self.parent
-
-        if self.leaf:
-            new_node.keys = self.keys[mid_point:]
-            new_node.next = self.next
-            self.next = new_node
-            self.keys = self.keys[:mid_point]
-            split_key = new_node.keys[0]
-        else:
-            split_key = self.keys[mid_point]
-            new_node.keys = self.keys[mid_point + 1 :]
-            new_node.children = self.children[mid_point + 1 :]
-            self.keys = self.keys[:mid_point]
-            self.children = self.children[: mid_point + 1]
-
-            for child in new_node.children:
-                child.parent = new_node
-
-        if parent is None:
-            parent = BPlusTreeNode()
-            parent.keys = [split_key]
-            parent.children = [self, new_node]
-            self.parent = parent
-            new_node.parent = parent
-            return parent
-
-        parent.insert_key(split_key, [self, new_node])
-        return None
-
-    def insert_key(self, key, children=None):
-        """Insere uma chave no nó."""
-        if not self.keys:
-            self.keys.append(key)
-            if children:
-                self.children = children
-            return
-
-        for index, current_key in enumerate(self.keys):
-            if key < current_key:
-                self.keys.insert(index, key)
-                if children:
-                    self.children = (
-                        self.children[: index + 1]
-                        + children
-                        + self.children[index + 1 :]
-                    )
-                return
-
-        self.keys.append(key)
-        if children:
-            self.children.extend(children)
+        self.keys: List[int] = []
+        self.children: List[BPlusTreeNode] = []
+        self.leaf: bool = leaf
+        self.next: Optional[BPlusTreeNode] = None
+        self.parent: Optional[BPlusTreeNode] = None
 
 
 class BPlusTree:
-    """Implementação de Árvore B+."""
+    """Árvore B+ com folhas encadeadas e ordem m (máximo de m filhos e m - 1 chaves)."""
 
     def __init__(self, order: int = 3):
-        self.root = BPlusTreeNode(leaf=True)
-        self.order = order
-        self.history = []
+        self.order: int = _validate_order(order)
+        self.max_keys: int = self.order - 1
+        self.min_leaf_keys: int = self.order // 2
+        self.min_internal_keys: int = (self.order + 1) // 2 - 1
+        self.root: BPlusTreeNode = BPlusTreeNode(leaf=True)
+        self.history: List[str] = []
 
-    def insert(self, value):
-        """Insere um valor na árvore."""
-        self.history.append(f"Inserir: {value}")
-
+    def insert(self, value: int) -> bool:
+        """Insere um valor na árvore. Retorna False se o valor já existir."""
         leaf = self._find_leaf(self.root, value)
-        leaf.insert_key(value)
+        idx = bisect_left(leaf.keys, value)
+        if idx < len(leaf.keys) and leaf.keys[idx] == value:
+            self.history.append(f"Inserir: {value} (duplicado ignorado)")
+            return False
 
-        if len(leaf.keys) >= self.order:
-            self._split_and_propagate(leaf)
+        self.history.append(f"Inserir: {value}")
+        leaf.keys.insert(idx, value)
 
-    def _find_leaf(self, node: BPlusTreeNode, value) -> BPlusTreeNode:
+        if len(leaf.keys) > self.max_keys:
+            self._split_node(leaf)
+        return True
+
+    def _find_leaf(self, node: BPlusTreeNode, value: int) -> BPlusTreeNode:
+        current = node
+        while not current.leaf:
+            idx = bisect_right(current.keys, value)
+            current = current.children[idx]
+        return current
+
+    def _split_node(self, node: BPlusTreeNode) -> None:
+        mid = len(node.keys) // 2
+        right = BPlusTreeNode(leaf=node.leaf)
+
         if node.leaf:
-            return node
+            right.keys = node.keys[mid:]
+            node.keys = node.keys[:mid]
+            right.next = node.next
+            node.next = right
+            promoted_key = right.keys[0]
+        else:
+            promoted_key = node.keys[mid]
+            right.keys = node.keys[mid + 1 :]
+            right.children = node.children[mid + 1 :]
+            node.keys = node.keys[:mid]
+            node.children = node.children[: mid + 1]
+            for child in right.children:
+                child.parent = right
 
-        for index, key in enumerate(node.keys):
-            if value < key:
-                return self._find_leaf(node.children[index], value)
-
-        return self._find_leaf(node.children[-1], value)
-
-    def _split_and_propagate(self, node: BPlusTreeNode):
-        parent = node.parent
-        new_root = node.split(parent)
-
-        if new_root:
+        if node.parent is None:
+            new_root = BPlusTreeNode(leaf=False)
+            new_root.keys = [promoted_key]
+            new_root.children = [node, right]
+            node.parent = new_root
+            right.parent = new_root
             self.root = new_root
             return
 
-        if parent and len(parent.keys) >= self.order:
-            self._split_and_propagate(parent)
+        parent = node.parent
+        right.parent = parent
+        child_idx = parent.children.index(node)
+        parent.keys.insert(child_idx, promoted_key)
+        parent.children.insert(child_idx + 1, right)
 
-    def search(self, value) -> bool:
-        """Busca um valor na árvore."""
+        if len(parent.keys) > self.max_keys:
+            self._split_node(parent)
+
+    def search(self, value: int) -> bool:
+        """Busca um valor na árvore e retorna True se encontrado."""
         leaf = self._find_leaf(self.root, value)
-        return value in leaf.keys
+        idx = bisect_left(leaf.keys, value)
+        return idx < len(leaf.keys) and leaf.keys[idx] == value
 
-    def delete(self, value):
-        """Remove um valor da árvore."""
-        self.history.append(f"Excluir: {value}")
-
+    def delete(self, value: int) -> bool:
+        """Remove um valor da árvore. Retorna True se removido ou False se não existir."""
         leaf = self._find_leaf(self.root, value)
+        idx = bisect_left(leaf.keys, value)
 
-        if value not in leaf.keys:
+        if idx >= len(leaf.keys) or leaf.keys[idx] != value:
+            self.history.append(f"Excluir: {value} (não encontrado)")
             return False
 
-        leaf.keys.remove(value)
+        self.history.append(f"Excluir: {value}")
+        leaf.keys.pop(idx)
 
-        min_keys = (self.order - 1) // 2
-        if len(leaf.keys) < min_keys and leaf != self.root:
-            self._rebalance(leaf)
+        if leaf is not self.root:
+            if idx == 0 and leaf.keys:
+                self._refresh_separator(leaf, value, leaf.keys[0])
+            if len(leaf.keys) < self.min_leaf_keys:
+                self._rebalance(leaf)
 
-        if len(self.root.keys) == 0 and not self.root.leaf:
-            if self.root.children:
-                self.root = self.root.children[0]
-                self.root.parent = None
+        if not self.root.leaf and len(self.root.keys) == 0 and self.root.children:
+            self.root = self.root.children[0]
+            self.root.parent = None
 
         return True
 
-    def _rebalance(self, node: BPlusTreeNode):
+    def _refresh_separator(self, node: BPlusTreeNode, old_key: int, new_key: int) -> None:
+        """Atualiza eventual chave de roteamento igual à menor chave removida da folha."""
+        current = node.parent
+        while current is not None:
+            for idx, key in enumerate(current.keys):
+                if key == old_key:
+                    current.keys[idx] = new_key
+                    return
+            current = current.parent
+
+    def _rebalance(self, node: BPlusTreeNode) -> None:
         parent = node.parent
-        if not parent:
+        if parent is None:
             return
 
-        node_index = parent.children.index(node)
+        node_idx = parent.children.index(node)
+        min_keys = self.min_leaf_keys if node.leaf else self.min_internal_keys
 
-        if node_index > 0:
-            left_sibling = parent.children[node_index - 1]
-            if len(left_sibling.keys) > (self.order - 1) // 2:
-                self._borrow_from_left(node, left_sibling, parent, node_index)
+        # Tenta emprestar do irmão esquerdo
+        if node_idx > 0:
+            left_sibling = parent.children[node_idx - 1]
+            if len(left_sibling.keys) > min_keys:
+                self._borrow_from_left(node, left_sibling, parent, node_idx)
                 return
 
-        if node_index < len(parent.children) - 1:
-            right_sibling = parent.children[node_index + 1]
-            if len(right_sibling.keys) > (self.order - 1) // 2:
-                self._borrow_from_right(node, right_sibling, parent, node_index)
+        # Tenta emprestar do irmão direito
+        if node_idx < len(parent.children) - 1:
+            right_sibling = parent.children[node_idx + 1]
+            if len(right_sibling.keys) > min_keys:
+                self._borrow_from_right(node, right_sibling, parent, node_idx)
                 return
 
-        if node_index > 0:
-            left_sibling = parent.children[node_index - 1]
-            self._merge(left_sibling, node, parent, node_index - 1)
-        elif node_index < len(parent.children) - 1:
-            right_sibling = parent.children[node_index + 1]
-            self._merge(node, right_sibling, parent, node_index)
+        # Faz merge com um irmão adjacente
+        if node_idx > 0:
+            left_sibling = parent.children[node_idx - 1]
+            self._merge(left_sibling, node, parent, node_idx - 1)
+        else:
+            right_sibling = parent.children[node_idx + 1]
+            self._merge(node, right_sibling, parent, node_idx)
 
-    def _borrow_from_left(self, node, left_sibling, parent, node_index):
+    def _borrow_from_left(
+        self,
+        node: BPlusTreeNode,
+        left_sibling: BPlusTreeNode,
+        parent: BPlusTreeNode,
+        node_idx: int,
+    ) -> None:
         if node.leaf:
             borrowed_key = left_sibling.keys.pop()
             node.keys.insert(0, borrowed_key)
-            parent.keys[node_index - 1] = node.keys[0]
+            parent.keys[node_idx - 1] = node.keys[0]
         else:
             borrowed_key = left_sibling.keys.pop()
             borrowed_child = left_sibling.children.pop()
-            node.keys.insert(0, parent.keys[node_index - 1])
-            parent.keys[node_index - 1] = borrowed_key
+            node.keys.insert(0, parent.keys[node_idx - 1])
+            parent.keys[node_idx - 1] = borrowed_key
             node.children.insert(0, borrowed_child)
             borrowed_child.parent = node
 
-    def _borrow_from_right(self, node, right_sibling, parent, node_index):
+    def _borrow_from_right(
+        self,
+        node: BPlusTreeNode,
+        right_sibling: BPlusTreeNode,
+        parent: BPlusTreeNode,
+        node_idx: int,
+    ) -> None:
         if node.leaf:
             borrowed_key = right_sibling.keys.pop(0)
             node.keys.append(borrowed_key)
-            parent.keys[node_index] = right_sibling.keys[0]
+            parent.keys[node_idx] = right_sibling.keys[0]
         else:
             borrowed_key = right_sibling.keys.pop(0)
             borrowed_child = right_sibling.children.pop(0)
-            node.keys.append(parent.keys[node_index])
-            parent.keys[node_index] = borrowed_key
+            node.keys.append(parent.keys[node_idx])
+            parent.keys[node_idx] = borrowed_key
             node.children.append(borrowed_child)
             borrowed_child.parent = node
 
-    def _merge(self, left_node, right_node, parent, left_index):
+    def _merge(
+        self,
+        left_node: BPlusTreeNode,
+        right_node: BPlusTreeNode,
+        parent: BPlusTreeNode,
+        left_idx: int,
+    ) -> None:
         if left_node.leaf:
             left_node.keys.extend(right_node.keys)
             left_node.next = right_node.next
         else:
-            left_node.keys.append(parent.keys[left_index])
+            left_node.keys.append(parent.keys[left_idx])
             left_node.keys.extend(right_node.keys)
             left_node.children.extend(right_node.children)
-
             for child in right_node.children:
                 child.parent = left_node
 
-        parent.keys.pop(left_index)
-        parent.children.pop(left_index + 1)
+        parent.keys.pop(left_idx)
+        parent.children.pop(left_idx + 1)
 
-        min_keys = (self.order - 1) // 2
-        if len(parent.keys) < min_keys and parent != self.root:
+        if parent is not self.root and len(parent.keys) < self.min_internal_keys:
             self._rebalance(parent)
 
-    def get_history(self):
+    def get_history(self) -> List[str]:
+        """Retorna cópia do histórico de operações."""
         return self.history.copy()
 
-    def clear_history(self):
+    def clear_history(self) -> None:
+        """Limpa o histórico de operações."""
         self.history.clear()
 
-    def display(self, node: BPlusTreeNode | None = None, level: int = 0):
+    def display(self, node: Optional[BPlusTreeNode] = None, level: int = 0) -> None:
+        """Exibe a árvore no console."""
         if node is None:
             node = self.root
 
-        print(f"Nível {level}: {node.keys} {'(Folha)' if node.leaf else ''}")
+        suffix = " (Folha)" if node.leaf else ""
+        print(f"Nível {level}: {node.keys}{suffix}")
 
         if not node.leaf:
             for child in node.children:
                 self.display(child, level + 1)
 
-    def display_leaves(self):
+    def display_leaves(self) -> None:
+        """Exibe a lista encadeada de folhas da esquerda para a direita."""
         current = self.root
         while not current.leaf:
             current = current.children[0]
@@ -238,7 +261,8 @@ class BPlusTree:
         return self._str_helper(self.root, 0)
 
     def _str_helper(self, node: BPlusTreeNode, level: int) -> str:
-        result = "  " * level + f"Nível {level}: {node.keys} {'(Folha)' if node.leaf else ''}\n"
+        suffix = " (Folha)" if node.leaf else ""
+        result = "  " * level + f"Nível {level}: {node.keys}{suffix}\n"
         if not node.leaf:
             for child in node.children:
                 result += self._str_helper(child, level + 1)
