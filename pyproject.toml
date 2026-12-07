@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "projeto-arvore-b-bplus-bestrela"
+version = "2.0.0"
+description = "Implementacao, visualizacao interativa e benchmark comparativo de Arvores B, B+ e B* em Python."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "Flask>=2.3.3,<4.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["backend*", "cli*", "frontend*"]
