@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from typing import List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 
 def _validate_order(order: int) -> int:
@@ -34,27 +34,51 @@ class BPlusTree:
         self.min_internal_keys: int = (self.order + 1) // 2 - 1
         self.root: BPlusTreeNode = BPlusTreeNode(leaf=True)
         self.history: List[str] = []
+        self.last_trace: List[Dict[str, Any]] = []
+
+    def _record_event(self, event: str, **details: Any) -> None:
+        self.last_trace.append({"event": event, **details})
 
     def insert(self, value: int) -> bool:
         """Insere um valor na árvore. Retorna False se o valor já existir."""
-        leaf = self._find_leaf(self.root, value)
+        self.last_trace = []
+        leaf = self._find_leaf(self.root, value, trace=True)
         idx = bisect_left(leaf.keys, value)
         if idx < len(leaf.keys) and leaf.keys[idx] == value:
             self.history.append(f"Inserir: {value} (duplicado ignorado)")
+            self._record_event("duplicate", value=value)
             return False
 
         self.history.append(f"Inserir: {value}")
         leaf.keys.insert(idx, value)
+        self._record_event("insert_leaf", value=value, keys=list(leaf.keys))
 
         if len(leaf.keys) > self.max_keys:
             self._split_node(leaf)
         return True
 
-    def _find_leaf(self, node: BPlusTreeNode, value: int) -> BPlusTreeNode:
+    def insert_many(self, values: Iterable[int]) -> Dict[str, List[int]]:
+        """Insere múltiplos valores em lote e retorna inseridos e duplicados."""
+        inserted: List[int] = []
+        duplicates: List[int] = []
+        for value in values:
+            if self.insert(value):
+                inserted.append(value)
+            else:
+                duplicates.append(value)
+        return {"inserted": inserted, "duplicates": duplicates}
+
+    def _find_leaf(
+        self, node: BPlusTreeNode, value: int, trace: bool = False
+    ) -> BPlusTreeNode:
         current = node
         while not current.leaf:
+            if trace:
+                self._record_event("visit", keys=list(current.keys), leaf=False)
             idx = bisect_right(current.keys, value)
             current = current.children[idx]
+        if trace:
+            self._record_event("visit", keys=list(current.keys), leaf=True)
         return current
 
     def _split_node(self, node: BPlusTreeNode) -> None:
@@ -76,6 +100,14 @@ class BPlusTree:
             for child in right.children:
                 child.parent = right
 
+        self._record_event(
+            "split",
+            leaf=node.leaf,
+            promoted=promoted_key,
+            left_keys=list(node.keys),
+            right_keys=list(right.keys),
+        )
+
         if node.parent is None:
             new_root = BPlusTreeNode(leaf=False)
             new_root.keys = [promoted_key]
@@ -96,21 +128,52 @@ class BPlusTree:
 
     def search(self, value: int) -> bool:
         """Busca um valor na árvore e retorna True se encontrado."""
-        leaf = self._find_leaf(self.root, value)
+        self.last_trace = []
+        leaf = self._find_leaf(self.root, value, trace=True)
         idx = bisect_left(leaf.keys, value)
-        return idx < len(leaf.keys) and leaf.keys[idx] == value
+        found = idx < len(leaf.keys) and leaf.keys[idx] == value
+        self._record_event("search_result", value=value, found=found)
+        return found
+
+    def range_search(self, start: int, end: int) -> List[int]:
+        """Retorna todas as chaves no intervalo fechado [start, end] via folhas encadeadas."""
+        self.last_trace = []
+        if start > end:
+            return []
+
+        results: List[int] = []
+        leaf = self._find_leaf(self.root, start, trace=True)
+
+        while leaf is not None:
+            for key in leaf.keys:
+                if key > end:
+                    self._record_event(
+                        "range_result", start=start, end=end, count=len(results)
+                    )
+                    return results
+                if key >= start:
+                    results.append(key)
+            leaf = leaf.next
+            if leaf is not None:
+                self._record_event("leaf_scan", keys=list(leaf.keys), leaf=True)
+
+        self._record_event("range_result", start=start, end=end, count=len(results))
+        return results
 
     def delete(self, value: int) -> bool:
         """Remove um valor da árvore. Retorna True se removido ou False se não existir."""
-        leaf = self._find_leaf(self.root, value)
+        self.last_trace = []
+        leaf = self._find_leaf(self.root, value, trace=True)
         idx = bisect_left(leaf.keys, value)
 
         if idx >= len(leaf.keys) or leaf.keys[idx] != value:
             self.history.append(f"Excluir: {value} (não encontrado)")
+            self._record_event("not_found", value=value)
             return False
 
         self.history.append(f"Excluir: {value}")
         leaf.keys.pop(idx)
+        self._record_event("delete_key", value=value, keys=list(leaf.keys))
 
         if leaf is not self.root:
             if idx == 0 and leaf.keys:
@@ -124,8 +187,9 @@ class BPlusTree:
 
         return True
 
-    def _refresh_separator(self, node: BPlusTreeNode, old_key: int, new_key: int) -> None:
-        """Atualiza eventual chave de roteamento igual à menor chave removida da folha."""
+    def _refresh_separator(
+        self, node: BPlusTreeNode, old_key: int, new_key: int
+    ) -> None:
         current = node.parent
         while current is not None:
             for idx, key in enumerate(current.keys):
@@ -142,21 +206,18 @@ class BPlusTree:
         node_idx = parent.children.index(node)
         min_keys = self.min_leaf_keys if node.leaf else self.min_internal_keys
 
-        # Tenta emprestar do irmão esquerdo
         if node_idx > 0:
             left_sibling = parent.children[node_idx - 1]
             if len(left_sibling.keys) > min_keys:
                 self._borrow_from_left(node, left_sibling, parent, node_idx)
                 return
 
-        # Tenta emprestar do irmão direito
         if node_idx < len(parent.children) - 1:
             right_sibling = parent.children[node_idx + 1]
             if len(right_sibling.keys) > min_keys:
                 self._borrow_from_right(node, right_sibling, parent, node_idx)
                 return
 
-        # Faz merge com um irmão adjacente
         if node_idx > 0:
             left_sibling = parent.children[node_idx - 1]
             self._merge(left_sibling, node, parent, node_idx - 1)
@@ -182,6 +243,7 @@ class BPlusTree:
             parent.keys[node_idx - 1] = borrowed_key
             node.children.insert(0, borrowed_child)
             borrowed_child.parent = node
+        self._record_event("borrow_left", node_keys=list(node.keys))
 
     def _borrow_from_right(
         self,
@@ -201,6 +263,7 @@ class BPlusTree:
             parent.keys[node_idx] = borrowed_key
             node.children.append(borrowed_child)
             borrowed_child.parent = node
+        self._record_event("borrow_right", node_keys=list(node.keys))
 
     def _merge(
         self,
@@ -221,9 +284,43 @@ class BPlusTree:
 
         parent.keys.pop(left_idx)
         parent.children.pop(left_idx + 1)
+        self._record_event("merge", merged_keys=list(left_node.keys))
 
         if parent is not self.root and len(parent.keys) < self.min_internal_keys:
             self._rebalance(parent)
+
+    def get_metrics(self) -> Dict[str, Any]:
+        """Retorna métricas estruturais da árvore (altura, nós, chaves únicas e ocupação)."""
+        node_count = 0
+        leaf_count = 0
+        total_node_keys = 0
+        stored_keys = 0
+        height = 0
+
+        def walk(node: BPlusTreeNode, depth: int) -> None:
+            nonlocal node_count, leaf_count, total_node_keys, stored_keys, height
+            node_count += 1
+            total_node_keys += len(node.keys)
+            if depth > height:
+                height = depth
+            if node.leaf:
+                leaf_count += 1
+                stored_keys += len(node.keys)
+            else:
+                for child in node.children:
+                    walk(child, depth + 1)
+
+        walk(self.root, 1)
+        total_capacity = node_count * self.max_keys
+        fill_factor = (total_node_keys / total_capacity) if total_capacity > 0 else 0.0
+        return {
+            "order": self.order,
+            "height": height,
+            "node_count": node_count,
+            "leaf_count": leaf_count,
+            "key_count": stored_keys,
+            "fill_factor": round(fill_factor, 4),
+        }
 
     def get_history(self) -> List[str]:
         """Retorna cópia do histórico de operações."""
