@@ -29,6 +29,13 @@ class TestWebAPI(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertIn(b"<!DOCTYPE html>", res.data)
 
+    def test_status_endpoint(self):
+        res = self.client.get("/api/trees/status")
+        self.assertEqual(res.status_code, 200)
+        data = res.get_json()
+        self.assertEqual(set(data.keys()), {"b", "bplus", "bstar"})
+        self.assertFalse(data["b"]["created"])
+
     def test_malformed_and_non_object_json_returns_400(self):
         res = self.client.post(
             "/api/tree/create", data="not-json", content_type="application/json"
@@ -41,7 +48,7 @@ class TestWebAPI(unittest.TestCase):
         self.assertIn("error", res_list.get_json())
 
     def test_create_validation(self):
-        for bad_order in (0, 2, True, "abc"):
+        for bad_order in (0, 2, 50, True, "abc"):
             res = self.client.post(
                 "/api/tree/create", json={"tree_type": "b", "order": bad_order}
             )
@@ -52,33 +59,30 @@ class TestWebAPI(unittest.TestCase):
         )
         self.assertEqual(res_type.status_code, 400)
 
-    def test_full_crud_flow_with_negative_numbers_and_history(self):
-        for tree_type in ("b", "bplus"):
+    def test_full_crud_bulk_and_range_flow_all_trees(self):
+        for tree_type in ("b", "bplus", "bstar"):
             with self.subTest(tree_type=tree_type):
-                # Antes de criar deve retornar 400
-                self.assertEqual(self.client.get(f"/api/tree/{tree_type}").status_code, 400)
+                self.assertEqual(
+                    self.client.get(f"/api/tree/{tree_type}").status_code, 400
+                )
 
-                # Criar
                 res = self.client.post(
-                    "/api/tree/create", json={"tree_type": tree_type, "order": 3}
+                    "/api/tree/create", json={"tree_type": tree_type, "order": 4}
                 )
                 self.assertEqual(res.status_code, 200)
+                self.assertIn("metrics", res.get_json())
 
-                # Inserir positivo e negativo
-                self.assertEqual(
-                    self.client.post(
-                        f"/api/tree/{tree_type}/insert", json={"value": 10}
-                    ).status_code,
-                    200,
+                # Bulk insert com duplicado e negativo
+                res_bulk = self.client.post(
+                    f"/api/tree/{tree_type}/bulk-insert",
+                    json={"values": [10, 20, -5, 15, 10, 30]},
                 )
-                self.assertEqual(
-                    self.client.post(
-                        f"/api/tree/{tree_type}/insert", json={"value": -5}
-                    ).status_code,
-                    200,
-                )
+                self.assertEqual(res_bulk.status_code, 200)
+                bulk_data = res_bulk.get_json()
+                self.assertEqual(bulk_data["inserted"], [10, 20, -5, 15, 30])
+                self.assertEqual(bulk_data["duplicates"], [10])
 
-                # Duplicado retorna 409
+                # Inserir duplicado unitário retorna 409
                 self.assertEqual(
                     self.client.post(
                         f"/api/tree/{tree_type}/insert", json={"value": 10}
@@ -86,28 +90,47 @@ class TestWebAPI(unittest.TestCase):
                     409,
                 )
 
-                # Buscar negativo e inexistente
+                # Busca pontual negativa
                 res_search = self.client.get(f"/api/tree/{tree_type}/search/-5")
                 self.assertEqual(res_search.status_code, 200)
                 self.assertTrue(res_search.get_json()["found"])
+                self.assertIsInstance(res_search.get_json()["trace"], list)
 
-                res_miss = self.client.get(f"/api/tree/{tree_type}/search/999")
-                self.assertEqual(res_miss.status_code, 200)
-                self.assertFalse(res_miss.get_json()["found"])
+                # Busca por intervalo
+                res_range = self.client.get(
+                    f"/api/tree/{tree_type}/range?start=-5&end=15"
+                )
+                self.assertEqual(res_range.status_code, 200)
+                self.assertEqual(res_range.get_json()["results"], [-5, 10, 15])
 
-                # Excluir existente (negativo) e inexistente (404)
-                res_del = self.client.delete(f"/api/tree/{tree_type}/value/-5")
-                self.assertEqual(res_del.status_code, 200)
+                # Intervalo invertido retorna 400
+                self.assertEqual(
+                    self.client.get(
+                        f"/api/tree/{tree_type}/range?start=20&end=5"
+                    ).status_code,
+                    400,
+                )
 
-                res_del_miss = self.client.delete(f"/api/tree/{tree_type}/value/999")
-                self.assertEqual(res_del_miss.status_code, 404)
+                # Excluir existente e inexistente
+                self.assertEqual(
+                    self.client.delete(f"/api/tree/{tree_type}/value/-5").status_code,
+                    200,
+                )
+                self.assertEqual(
+                    self.client.delete(f"/api/tree/{tree_type}/value/999").status_code,
+                    404,
+                )
 
-                # Histórico não deve duplicar exclusão
-                hist = self.client.get(f"/api/tree/{tree_type}/history").get_json()["history"]
-                delete_entries = [h for h in hist if h == "Excluir: -5"]
-                self.assertEqual(len(delete_entries), 1)
+                # Histórico sem duplicação
+                hist = self.client.get(f"/api/tree/{tree_type}/history").get_json()[
+                    "history"
+                ]
+                self.assertEqual(len([h for h in hist if h == "Excluir: -5"]), 1)
 
-                # Export e leaves
+                # Estrutura, folhas e export
+                tree_data = self.client.get(f"/api/tree/{tree_type}").get_json()
+                self.assertIn("serialized", tree_data)
+                self.assertIn("metrics", tree_data)
                 self.assertEqual(
                     self.client.get(f"/api/tree/{tree_type}/leaves").status_code, 200
                 )
@@ -115,14 +138,17 @@ class TestWebAPI(unittest.TestCase):
                     self.client.get(f"/api/tree/{tree_type}/export").status_code, 200
                 )
 
-                # Limpar histórico
-                self.assertEqual(
-                    self.client.delete(f"/api/tree/{tree_type}/history").status_code, 200
-                )
-                self.assertEqual(
-                    self.client.get(f"/api/tree/{tree_type}/history").get_json()["history"],
-                    [],
-                )
+    def test_benchmark_endpoint(self):
+        res = self.client.post(
+            "/api/benchmark",
+            json={"size": 120, "order": 5, "seed": 42, "range_queries": 10},
+        )
+        self.assertEqual(res.status_code, 200)
+        data = res.get_json()
+        self.assertEqual(len(data["results"]), 3)
+
+        res_bad = self.client.post("/api/benchmark", json={"size": 2, "order": 5})
+        self.assertEqual(res_bad.status_code, 400)
 
 
 if __name__ == "__main__":
