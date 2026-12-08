@@ -1,325 +1,151 @@
-# 🌳 Árvore B e B+ - Estruturas de Dados para Bancos de Dados
+# Árvores B, B+ e B\* — Implementação, Visualizador SVG e Benchmark Comparativo
 
-<div align="center">
-
-![Python](https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python&logoColor=white)
-![Flask](https://img.shields.io/badge/Flask-000000?style=for-the-badge&logo=flask&logoColor=white)
-![Database](https://img.shields.io/badge/Database-4479A1?style=for-the-badge&logo=mysql&logoColor=white)
-
-**Implementações Completas de Árvore B e B+ com Interface Web**
-
-[Sobre](#-sobre) • [Por que B+ Trees?](#-por-que-b-trees) • [Como Executar](#-como-executar) • [Aplicações](#-aplicações-reais)
-
-</div>
+Implementação completa em Python das três estruturas clássicas de indexação balanceada — **Árvore B**, **Árvore B+** e **Árvore B\*** (B-Estrela) — acompanhada de um **visualizador web interativo em SVG**, **rastreamento de eventos estruturais**, **motor de benchmark comparativo**, **CLI** e **suíte automatizada de testes com validação de invariantes**.
 
 ---
 
-## 📖 Sobre
+## Demonstração Visual
 
-Este projeto implementa as estruturas de dados **Árvore B** e **Árvore B+**, fundamentais para sistemas de gerenciamento de bancos de dados (SGBD) como **MySQL**, **PostgreSQL**, **MongoDB** e **SQLite**.
+![Demonstração do fluxo principal: visualizador SVG, busca por intervalo e benchmark](docs/images/demo.gif)
 
-### 🎯 Objetivo
+| Visualizador B+ (Modo Escuro · Range Query `[6, 20]`) | Visualizador B\* (Modo Claro · Ocupação 93,8%) |
+|---|---|
+| ![Visualizador B+ Dark](docs/images/visualizer_bplus_dark.png) | ![Visualizador B* Light](docs/images/visualizer_bstar_light.png) |
 
-Demonstrar como estruturas de dados avançadas são aplicadas em sistemas reais, especialmente:
-- **Indexação de bancos de dados**
-- **Sistemas de arquivos** (NTFS, ext4, Btrfs)
-- **Otimização de buscas** em grandes volumes de dados
+### Benchmark Comparativo (B vs B+ vs B\*)
+![Benchmark Comparativo Dark](docs/images/benchmark_dark.png)
 
----
-
-## 🌟 Por que B+ Trees?
-
-### 🗄️ **Base dos Bancos de Dados Modernos**
-
-| SGBD | Uso de B+ Tree |
-|------|----------------|
-| **MySQL/InnoDB** | Índices primários e secundários |
-| **PostgreSQL** | Índices B-tree (padrão) |
-| **MongoDB** | Índices WiredTiger |
-| **SQLite** | Índices e tabelas |
-| **Oracle** | B-tree indexes |
-
-### 💪 **Vantagens das B+ Trees**
-
-✅ **Otimizada para Disco** - Reduz operações de I/O  
-✅ **Buscas Eficientes** - O(log n) garantido  
-✅ **Range Queries** - Varredura sequencial nas folhas  
-✅ **Balanceamento Automático** - Mantém altura equilibrada  
-✅ **Cache-Friendly** - Nós maiores aproveitam cache do SO  
+> As capturas e o GIF acima são gerados automaticamente a partir da aplicação real usando [`scripts/capture_demo.py`](scripts/capture_demo.py) (Playwright + Pillow).
 
 ---
 
-## ✨ Funcionalidades
+## Decisões Técnicas e Arquitetura
 
-### 🌲 **Árvore B**
-- ✅ Inserção com split automático
-- ✅ Busca eficiente
-- ✅ Remoção com merge e redistribuição
-- ✅ Todas as chaves acessíveis em qualquer nó
-- ✅ Balanceamento automático
+* **Convenção unificada de ordem (Knuth, $m \ge 3$):** todas as três árvores usam o mesmo parâmetro `order = m` (máximo de $m$ filhos e $m - 1$ chaves por nó), garantindo comparação justa no benchmark:
+  * **Árvore B (`BTree`):** mínimo de $\lceil m / 2 \rceil - 1$ chaves por nó não-raiz; chaves distribuídas entre nós internos e folhas.
+  * **Árvore B+ (`BPlusTree`):** dados apenas nas folhas encadeadas (`next`), nós internos exclusivamente de roteamento; buscas por intervalo percorrem folhas sequencialmente sem subir pela árvore.
+  * **Árvore B\* (`BStarTree`):** redistribuição com irmão adjacente antes de dividir e **split 2-para-3** (e rebalanceamento/merge **3-para-2** na remoção), elevando a ocupação mínima fora da raiz para $\lceil (2m - 1) / 3 \rceil - 1$ (~2/3).
+* **Política explícita de duplicatas e validação:** `insert()` retorna `bool` (`False` para duplicatas), `delete()` retorna `bool` (`False` para chave inexistente) e os construtores rejeitam ordens `< 3` ou tipos inválidos.
+* **Rastreamento de operações (`last_trace`) e métricas (`get_metrics`):** cada operação registra eventos estruturais (`visit`, `split`, `redistribute`, `split_2_to_3`, `leaf_scan`, `borrow_left`, `borrow_right`, `merge`, `merge_3_to_2`) e métricas em tempo real (altura, nós, folhas, chaves e fator médio de ocupação).
 
-### 🌲➕ **Árvore B+**
-- ✅ Todas as chaves nas folhas
-- ✅ Nós internos como roteadores
-- ✅ Folhas encadeadas (linked list)
-- ✅ Range queries eficientes
-- ✅ Varredura sequencial otimizada
+### Resultados Reais do Benchmark
 
-### 🎨 **Interfaces**
+Executado via `python cli/main.py --benchmark --size 1000 --order 5 --seed 42` (1.000 chaves embaralhadas, ordem $m=5$, 50 consultas por intervalo):
 
-#### 🖥️ CLI (Command Line Interface)
-- Menu interativo completo
-- Inserção, busca e remoção
-- Visualização da estrutura
-- Testes automatizados
+| Estrutura | Inserção (ms) | Busca Pontual (ms) | Range Query (ms) | Altura | Nós | Ocupação Média |
+|---|---:|---:|---:|---:|---:|---:|
+| **Árvore B** | 3.003 | 2.420 | 1.620 | 6 | 370 | 67.57% |
+| **Árvore B+** | 2.773 | 2.260 | **0.848** | 6 | 470 | 71.49% |
+| **Árvore B\*** | 3.642 | 1.991 | 1.197 | **5** | **298** | **83.89%** |
 
-#### 🌐 Web (Flask Application)
-- Dashboard responsivo
-- Visualização gráfica da árvore
-- APIs REST
-- Interface intuitiva
+*Os dados confirmam na prática o trade-off clássico: a **B+** lidera em consultas por intervalo graças ao encadeamento de folhas, enquanto a **B\*** reduz altura e quantidade de nós com a maior taxa de ocupação.*
 
 ---
 
-## 🛠 Tecnologias
+## Estrutura do Repositório
 
-- **Python 3.10+** (desenvolvido com Python 3.12)
-- **Flask** - Framework web
-- **unittest** - Testes automatizados
-- **HTML/CSS/JS** - Frontend
+```text
+.
+├── backend/
+│   ├── __init__.py          # Exports públicos do núcleo
+│   ├── btree.py             # Árvore B (inserção, remoção, busca, range, trace, métricas)
+│   ├── bplustree.py         # Árvore B+ com folhas encadeadas e range scan sequencial
+│   ├── bstartree.py         # Árvore B* com redistribuição e split 2-para-3 / merge 3-para-2
+│   └── benchmark.py         # Motor de benchmark comparativo reprodutível
+├── cli/
+│   └── main.py              # CLI interativa e flag --benchmark
+├── frontend/
+│   └── web_app/
+│       ├── arvore_web.py    # API REST Flask + serving do visualizador
+│       ├── templates/
+│       │   └── index.html   # Interface semântica (Dark/Light, SVG, Benchmark)
+│       └── static/
+│           ├── css/styles.css
+│           └── js/app.js
+├── tests/
+│   ├── test_trees.py        # Testes unitários, fuzzing e validação de invariantes (B, B+, B*)
+│   └── test_api.py          # Testes de integração dos endpoints Flask e status HTTP
+├── scripts/
+│   └── capture_demo.py      # Automação Playwright + Pillow para gerar prints e GIF
+├── docs/images/             # Provas visuais geradas automaticamente
+├── pyproject.toml
+├── requirements.txt
+└── LICENSE
+```
 
 ---
 
-## 🚀 Como Executar
+## Instalação e Execução
 
-### Instalação
+### Pré-requisitos
+* Python 3.10+
+
+### 1. Instalar dependências
 
 ```bash
-# Clonar repositório
-git clone https://github.com/Luan-Diniz02/Projeto_Arvore_B_Bplus_Bestrela.git
-cd Projeto_Arvore_B_Bplus_Bestrela
-
-# Instalar dependências
-pip install flask
+pip install -r requirements.txt
 ```
 
-> **Nota:** O projeto ajusta o `sys.path` automaticamente, não sendo necessário instalá-lo como módulo.
-
----
-
-### 1️⃣ **Interface CLI**
-
-```bash
-python cli/main.py
-```
-
-**Menu interativo:**
-```
-========================================
-    Árvore B e B+ - Menu Principal
-========================================
-1. Inserir chave
-2. Buscar chave
-3. Remover chave
-4. Exibir árvore
-5. Executar testes
-6. Sair
-========================================
-```
-
----
-
-### 2️⃣ **Interface Web**
+### 2. Executar a Aplicação Web (Visualizador SVG + Benchmark)
 
 ```bash
 python frontend/web_app/arvore_web.py
 ```
 
-Acesse no navegador:
+Acesse `http://127.0.0.1:5000/` no navegador.  
+Variáveis de ambiente opcionais: `HOST` (padrão `127.0.0.1`), `PORT` (padrão `5000`) e `FLASK_DEBUG=1`.
+
+### 3. Executar via Linha de Comando (CLI)
+
+Modo interativo:
+```bash
+python cli/main.py
 ```
-http://127.0.0.1:5000/
+
+Benchmark comparativo direto no terminal:
+```bash
+python cli/main.py --benchmark --size 1000 --order 5 --seed 42
 ```
 
-**Recursos:**
-- Escolha entre Árvore B ou B+
-- Inserção, busca e remoção visual
-- Visualização da estrutura da árvore
-- Testes interativos
-
----
-
-### 3️⃣ **Testes Automatizados**
+### 4. Executar a Suíte de Testes Automatizados
 
 ```bash
-python -m unittest discover -s tests -p "test_*.py"
+python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
 ---
 
-## 📂 Estrutura do Projeto
+## Endpoints da API REST
 
-```
-Projeto_Arvore_B_Bplus_Bestrela/
-├── backend/
-│   ├── btree.py               # Implementação Árvore B
-│   └── bplustree.py          # Implementação Árvore B+
-├── cli/
-│   └── main.py               # Interface CLI
-├── frontend/
-│   └── web_app/
-│       ├── arvore_web.py     # Backend Flask
-│       └── templates/        # HTML templates
-├── tests/
-│   ├── test_btree.py         # Testes Árvore B
-│   └── test_bplustree.py     # Testes Árvore B+
-└── README.md
-```
+| Método | Rota | Descrição |
+|---|---|---|
+| `GET` | `/api/trees/status` | Retorna estado, ordem e métricas das 3 árvores (`b`, `bplus`, `bstar`). |
+| `POST` | `/api/tree/create` | Cria ou reseta uma árvore (`{"tree_type": "b\|bplus\|bstar", "order": 4}`). |
+| `GET` | `/api/tree/<type>` | Retorna estrutura serializada, representação textual, folhas e métricas. |
+| `POST` | `/api/tree/<type>/insert` | Insere um inteiro (`{"value": 42}`); retorna `409` se duplicado. |
+| `POST` | `/api/tree/<type>/bulk-insert` | Insere um lote de até 1.000 inteiros (`{"values": [10, 20, 5]}`). |
+| `GET` | `/api/tree/<type>/search/<value>` | Busca um inteiro (inclui negativos) e retorna o `trace` do caminho. |
+| `GET` | `/api/tree/<type>/range?start=A&end=B` | Executa busca por intervalo fechado `[A, B]` e retorna resultados + `trace`. |
+| `DELETE` | `/api/tree/<type>/value/<value>` | Remove um inteiro (inclui negativos); retorna `404` se inexistente. |
+| `GET` | `/api/tree/<type>/leaves` | Lista as chaves armazenadas nas folhas em ordem. |
+| `GET` / `DELETE` | `/api/tree/<type>/history` | Consulta ou limpa o histórico de operações da árvore. |
+| `GET` | `/api/tree/<type>/export` | Exporta estrutura completa, métricas e histórico em JSON. |
+| `POST` | `/api/benchmark` | Executa benchmark comparativo (`size`, `order`, `range_queries`, `seed`). |
 
 ---
 
-## 🔍 Comparação: Árvore B vs B+
+## Complexidade Assintótica
 
-| Característica | Árvore B | Árvore B+ |
-|---------------|----------|-----------|
-| **Chaves nos nós internos** | ✅ Sim, com dados | ✅ Sim, apenas roteamento |
-| **Chaves nas folhas** | ❌ Parcial | ✅ Todas as chaves |
-| **Folhas encadeadas** | ❌ Não | ✅ Sim (linked list) |
-| **Range queries** | 🟡 Razoável | ✅ Excelente |
-| **Uso de espaço** | 🟡 Moderado | ✅ Melhor |
-| **Busca individual** | ✅ Rápida | ✅ Rápida |
-| **Melhor para** | Acesso aleatório | Bancos de dados |
+| Operação | Árvore B | Árvore B+ | Árvore B\* |
+|---|---|---|---|
+| Busca pontual | $O(\log n)$ | $O(\log n)$ | $O(\log n)$ |
+| Busca por intervalo ($k$ itens) | $O(\log n + k)$ | $O(\log n + k)$ (folhas encadeadas) | $O(\log n + k)$ |
+| Inserção | $O(\log n)$ | $O(\log n)$ | $O(\log n)$ |
+| Exclusão | $O(\log n)$ | $O(\log n)$ | $O(\log n)$ |
+| Espaço | $O(n)$ | $O(n)$ | $O(n)$ (ocupação mínima ~2/3) |
 
 ---
 
-## 📊 Complexidade Computacional
+## Licença
 
-| Operação | Árvore B | Árvore B+ |
-|----------|---------|-----------|
-| **Busca** | O(log n) | O(log n) |
-| **Inserção** | O(log n) | O(log n) |
-| **Remoção** | O(log n) | O(log n) |
-| **Range Query** | O(log n + k) | **O(log n + k)** ⚡ |
-| **Espaço** | O(n) | O(n) |
-
-*k = número de elementos no intervalo*
-
-### Conceitos Rápidos
-
-#### Árvore B
-- Árvore de busca balanceada com múltiplas chaves por nó
-- Todos os nós folha no mesmo nível
-- Altura mantida pequena por divisões (split) e combinações (merge)
-
-#### Árvore B+
-- Variação onde todas as chaves residem nas folhas
-- Nós internos possuem apenas chaves de roteamento
-- Folhas encadeadas facilitam percursos sequenciais
-
----
-
-## 💡 Aplicações Reais
-
-### 🗄️ **Bancos de Dados**
-
-#### MySQL (InnoDB)
-```sql
--- Índice usando B+ Tree
-CREATE INDEX idx_usuario_nome ON usuarios(nome);
-
--- Range query otimizada
-SELECT * FROM usuarios WHERE nome BETWEEN 'A' AND 'C';
--- Usa B+ Tree para busca eficiente!
-```
-
-#### PostgreSQL
-```sql
--- Padrão é B-tree
-CREATE INDEX idx_pedidos_data ON pedidos(data_pedido);
-```
-
-### 📁 **Sistemas de Arquivos**
-- **NTFS** (Windows) - Usa B+ trees para diretórios
-- **ext4** (Linux) - HTree (variação de B-tree)
-- **Btrfs** - B-trees para metadados
-
-### 🚀 **Outras Aplicações**
-- **Elasticsearch** - Índices Lucene
-- **Redis** - Sorted sets
-- **DynamoDB** - Índices secundários
-
----
-
-## 🎓 Conceitos Demonstrados
-
-### Algoritmos
-- ✅ **Balanceamento de árvores**
-- ✅ **Split e merge de nós**
-- ✅ **Redistribuição de chaves**
-- ✅ **Busca binária em nós**
-
-### Estruturas de Dados
-- ✅ **Árvores auto-balanceadas**
-- ✅ **Linked lists** (folhas da B+)
-- ✅ **Arrays ordenados** (chaves nos nós)
-
-### Otimização
-- ✅ **Minimização de I/O**
-- ✅ **Cache-friendly design**
-- ✅ **Complexidade logarítmica**
-
----
-
-## 🔄 Roadmap
-
-- [ ] Implementar persistência em disco
-- [ ] Adicionar visualização gráfica da árvore
-- [ ] Implementar B* tree
-- [ ] Criar benchmark comparativo
-- [ ] Adicionar suporte a chaves duplicadas
-- [ ] Implementar concurrent access (locks)
-- [ ] Adicionar métricas de performance
-
----
-
-## 📚 Referências
-
-- [Introduction to Algorithms (CLRS)](https://mitpress.mit.edu/9780262046305/)
-- [MySQL InnoDB B+ Tree](https://dev.mysql.com/doc/refman/8.0/en/innodb-physical-structure.html)
-- [PostgreSQL B-tree Implementation](https://www.postgresql.org/docs/current/btree-implementation.html)
-- [Database Internals Book](https://www.databass.dev/)
-
----
-
-## 🤝 Contribuindo
-
-Contribuições são bem-vindas! Siga o processo padrão:
-1. Fork o projeto
-2. Crie uma branch (`git checkout -b feature/NovaFuncionalidade`)
-3. Commit suas mudanças (`git commit -m 'Adiciona nova funcionalidade'`)
-4. Push para a branch (`git push origin feature/NovaFuncionalidade`)
-5. Abra um Pull Request
-
----
-
-## 👨‍💻 Autor
-
-**Luan Diniz**
-
-- GitHub: [@Luan-Diniz02](https://github.com/Luan-Diniz02)
-- Projeto desenvolvido para **Estrutura de Dados II**
-
----
-
-## 📄 Licença
-
-Projeto de código aberto para fins educacionais.
-
----
-
-<div align="center">
-
-**🌳 A base dos bancos de dados modernos!**
-
-*Desenvolvido com foco em estruturas de dados aplicadas a sistemas reais*
-
-</div>
+Distribuído sob a licença **MIT**. Consulte o arquivo [`LICENSE`](LICENSE) para mais detalhes.
